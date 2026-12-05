@@ -3,6 +3,7 @@ from pathlib import Path
 import warnings
 import skimage.io
 import skimage.segmentation
+import tifffile
 from skimage.measure import regionprops_table as sk_regionprops_table
 import pandas as pd
 import numpy as np
@@ -16,7 +17,7 @@ def run_cellpose(image_path, scene, cellpose_model, output_path, scaling_factor=
                  diameter=None, flow_threshold=0.4, cellprob_threshold=0.0,
                  clear_border=True, channel_to_segment=0, channel_helper=0,
                  channel_measure=None, channel_measure_names=None, properties=None,
-                 options_file=None, force_no_rgb=False):
+                 options_file=None, force_no_rgb=False, time_point=0):
     """Run cellpose on image.
     
     Parameters
@@ -55,11 +56,15 @@ def run_cellpose(image_path, scene, cellpose_model, output_path, scaling_factor=
         path to yaml options file for cellpose
     force_no_rgb: bool, default False
         if image is RGB convert it to multi-channel
+    time_point: int, default 0
+        index of time point to process. If None, all time points are processed,
+        masks of time series are saved as stacks and properties are computed
+        plane-wise with an additional 'time_point' column
 
     Returns
     -------
     cellpose_output : list of arrays
-        list of segmented images
+        list of segmented images (stacks for time series if time_point is None)
     props : pandas dataframe
         properties of segmented cells for the last analyzed image
     """
@@ -90,24 +95,34 @@ def run_cellpose(image_path, scene, cellpose_model, output_path, scaling_factor=
             bim.set_scene(sc)
         bioimage.append(bim)
     img = bioimage[0]
-    image_measure = [None]*len(image_path)
+
+    # list of planes to process as (image index, time point) and corresponding data
+    planes = []
+    planes_data = []
+    for ind, bim in enumerate(bioimage):
+        bim_data = bim.data
+        time_points = range(bim.dims.T) if time_point is None else [time_point]
+        for t in time_points:
+            planes.append((ind, t))
+            planes_data.append(bim_data[t])
+    image_measure = [None]*len(planes)
 
     if img.dims.C == 1:
         if 'S' not in img.dims.order:
-            image = [bim.data[0,0,0] for bim in bioimage]
+            image = [pl[0,0] for pl in planes_data]
             channels = [0, 0]
             if channel_measure is not None:
-                image_measure = [bim.data[0,0,0][:,:,np.newaxis] for bim in bioimage]
-            
+                image_measure = [pl[0,0][:,:,np.newaxis] for pl in planes_data]
+
         else:
             if img.dims.S == 1:
-                image = [bim.data[0,0,0] for bim in bioimage]
+                image = [pl[0,0] for pl in planes_data]
                 channels = [0, 0]
                 if channel_measure is not None:
-                    image_measure = [bim.data[0,0,0][:,:,np.newaxis] for bim in bioimage]
-            
+                    image_measure = [pl[0,0][:,:,np.newaxis] for pl in planes_data]
+
             else:
-                image = [bim.data[0,0,0] for bim in bioimage]
+                image = [pl[0,0] for pl in planes_data]
                 if force_no_rgb:
                     if channel_helper == 0:
                         channel_to_segment = [0, np.max([0,channel_to_segment-1])]
@@ -127,7 +142,7 @@ def run_cellpose(image_path, scene, cellpose_model, output_path, scaling_factor=
                             channel_measure = [channel_measure]
                         #    image_measure = [bim.data[0,0,0,:,:,channel_measure] for bim in bioimage]
                         #else:
-                        image_measure = [np.stack(bim.data[0,0,0,:,:,channel_measure], axis=2) for bim in bioimage]
+                        image_measure = [np.stack(pl[0,0,:,:,channel_measure], axis=2) for pl in planes_data]
                 else:
                     image = [skimage.color.rgb2gray(im[:,:,0:3]) for im in image]
                     image = [skimage.util.img_as_ubyte(im) for im in image]
@@ -138,20 +153,20 @@ def run_cellpose(image_path, scene, cellpose_model, output_path, scaling_factor=
     elif img.dims.C > 1:
         if channel_helper == 0:
                 
-            image = [x.data[0, np.max([0,channel_to_segment-1]), 0] for x in bioimage]
+            image = [pl[np.max([0,channel_to_segment-1]), 0] for pl in planes_data]
             channels = [0, 0]
         else:
-                
-            im1 = [x.data[0, np.max([0,channel_to_segment-1]), 0] for x in bioimage]
-            im2 = [x.data[0, np.max([0,channel_helper-1]), 0] for x in bioimage]
+
+            im1 = [pl[np.max([0,channel_to_segment-1]), 0] for pl in planes_data]
+            im2 = [pl[np.max([0,channel_helper-1]), 0] for pl in planes_data]
             image = [np.stack([im1[i], im2[i]], axis=0) for i in range(len(im1))]
             channels = [1, 2]
 
         if channel_measure is not None:
             if isinstance(channel_measure, int):
-                image_measure = [bim.data[0, channel_measure, 0] for bim in bioimage]
+                image_measure = [pl[channel_measure, 0] for pl in planes_data]
             else:
-                image_measure = [bim.data[0, channel_measure, 0] for bim in bioimage]
+                image_measure = [pl[channel_measure, 0] for pl in planes_data]
                 image_measure = [np.moveaxis(im, 0, -1) for im in image_measure]
 
     for i in range(len(image)):
@@ -186,34 +201,102 @@ def run_cellpose(image_path, scene, cellpose_model, output_path, scaling_factor=
         cellpose_output = [skimage.segmentation.clear_border(im) for im in cellpose_output]
         cellpose_output = [skimage.segmentation.relabel_sequential(im)[0] for im in cellpose_output]
     
-    # save output
-    for im, im_m, p, s in zip(cellpose_output, image_measure, image_path, scene_iterator):
+    # compute properties and save output for each image
+    output = []
+    for ind, (p, s) in enumerate(zip(image_path, scene_iterator)):
+        plane_inds = [i for i, (im_ind, _) in enumerate(planes) if im_ind == ind]
+        num_timepoints = bioimage[ind].dims.T
+        time_series = num_timepoints > 1
+
+        # for time series, labels are needed to identify objects plane-wise
+        image_properties = properties
+        if time_series and len(properties) > 0 and 'label' not in properties:
+            image_properties = ['label'] + properties
+
         props=None
         if len(properties) > 0:
-            props = compute_props(
-                    label_image=im,
-                    intensity_image=im_m,
-                    output_path=output_path,
-                    image_name=p,
-                    scene=s,
-                    properties=properties,
-                    channel_names=channel_measure_names
-                    )
+            props = []
+            for i in plane_inds:
+                plane_props = compute_props(
+                        label_image=cellpose_output[i],
+                        intensity_image=image_measure[i],
+                        properties=image_properties,
+                        channel_names=channel_measure_names
+                        )
+                if time_series:
+                    plane_props.insert(0, 'time_point', planes[i][1])
+                props.append(plane_props)
+            props = pd.concat(props, ignore_index=True)
+
+        if time_series and time_point is None:
+            mask = np.stack([cellpose_output[i] for i in plane_inds], axis=0)
+        else:
+            mask = cellpose_output[plane_inds[0]]
+        output.append(mask)
 
         if output_path is not None:
             output_path = Path(output_path)
             scene_suffix = '' if scene is None else f'_scene{s}'
             save_path = output_path.joinpath(p.stem + scene_suffix + '_mask.tif')
-            skimage.io.imsave(save_path, im, check_contrast=False)
+            props_to_save = props
+            if not time_series:
+                skimage.io.imsave(save_path, mask, check_contrast=False)
+            elif time_point is None:
+                tifffile.imwrite(save_path, mask, photometric='minisblack')
+            else:
+                # single time point of a time series: update existing results
+                mask_stack = insert_plane(save_path, mask, time_point, num_timepoints)
+                tifffile.imwrite(save_path, mask_stack, photometric='minisblack')
+                if props is not None:
+                    old_props = load_props(output_path, p, scene=s)
+                    if (old_props is not None) and ('time_point' in old_props):
+                        old_props = old_props[old_props['time_point'] != time_point]
+                        props_to_save = pd.concat([old_props, props], ignore_index=True)
+                        props_to_save = props_to_save.sort_values('time_point', kind='stable')
+            if props_to_save is not None:
+                save_props(props_to_save, output_path, p, scene=s)
 
-    return cellpose_output, props
+    return output, props
+
+
+def insert_plane(mask_path, mask, time_point, num_timepoints):
+    """Insert a 2D mask in the stack of masks saved at mask_path. If no
+    compatible stack exists, an empty stack is created.
+
+    Parameters
+    ----------
+    mask_path : str or Path
+        path to saved mask stack
+    mask : array
+        2D mask to insert
+    time_point : int
+        index of time point where to insert mask
+    num_timepoints : int
+        number of time points in the time series
+
+    Returns
+    -------
+    mask_stack : array
+        stack of masks with inserted plane
+    """
+
+    mask_stack = None
+    if Path(mask_path).exists():
+        mask_stack = tifffile.imread(mask_path)
+        if mask_stack.shape != (num_timepoints, *mask.shape):
+            mask_stack = None
+    if mask_stack is None:
+        mask_stack = np.zeros((num_timepoints, *mask.shape), dtype=mask.dtype)
+    mask_stack[time_point] = mask
+
+    return mask_stack
 
 
 def compute_props(
     label_image, intensity_image, output_path=None,
     image_name=None, scene=None, properties=None, channel_names=None):
     """Compute properties of segmented image.
-    
+
     Parameters
     ----------
     label_image : array
@@ -231,16 +314,10 @@ def compute_props(
     channel_names: list of str, default None
         names of channel(s) in which to measure intensity
     """
-    
-    if (image_name is not None) and (output_path is not None):
-        image_name = Path(image_name)
-        output_path = Path(output_path).joinpath('tables')
-        if not output_path.exists():
-            output_path.mkdir(parents=True)
-    
+
     if properties is None:
         properties = []
-        
+
     if intensity_image is None:
         # check if 'intensity' appears in any property
         if any(['intensity' in prop for prop in properties]):
@@ -257,12 +334,35 @@ def compute_props(
                     props.rename(
                         columns={f'{x}-{ind}': f'{x}-{c}'}, inplace=True)
 
-    if output_path is not None:
-        scene_suffix = '' if scene is None else f'_scene{scene}'
-        name = output_path.joinpath(image_name.stem + scene_suffix + '_props.csv')
-        props.to_csv(name, index=False)
+    if (image_name is not None) and (output_path is not None):
+        save_props(props, output_path, image_name, scene=scene)
 
     return props
+
+
+def save_props(props, output_path, image_name, scene=None):
+    """Save properties table in the tables subfolder of output_path.
+
+    Parameters
+    ----------
+    props : pandas dataframe
+        properties of segmented cells
+    output_path : str or Path
+        path to output folder
+    image_name : str or Path
+        either path to image or image name
+    scene : int, default None
+        index of scene
+    """
+
+    image_name = Path(image_name)
+    output_path = Path(output_path).joinpath('tables')
+    if not output_path.exists():
+        output_path.mkdir(parents=True)
+
+    scene_suffix = '' if scene is None else f'_scene{scene}'
+    name = output_path.joinpath(image_name.stem + scene_suffix + '_props.csv')
+    props.to_csv(name, index=False)
 
 
 def load_props(output_path, image_name, scene=None):

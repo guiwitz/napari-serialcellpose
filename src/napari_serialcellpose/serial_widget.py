@@ -12,6 +12,7 @@ from .serial_analysis import run_cellpose, load_props, load_allprops
 
 from pathlib import Path
 import skimage.io
+import tifffile
 from skimage.measure._regionprops import PROPS
 import numpy as np
 from cellpose import models
@@ -42,6 +43,7 @@ class SerialWidget(QWidget):
         self.props_table = None
         self.allprops = None
         self.options_file_path = None
+        self.num_timepoints = 1
 
         self.main_layout = QVBoxLayout()
         self.setLayout(self.main_layout)
@@ -96,7 +98,7 @@ class SerialWidget(QWidget):
         self.qcbox_model_choice = QComboBox(visible=True)
         if __cp_version__ > 3:
             self.qcbox_model_choice.addItems([
-                'custom', 'cellsam'])
+                'custom', 'cpsam', 'cpsam_v2', 'cpdino', 'cpdino_vitb'])
         else:
             self.qcbox_model_choice.addItems([
                 'custom', 'cyto', 'cyto2', 'nuclei', 'tissuenet'])
@@ -293,26 +295,34 @@ class SerialWidget(QWidget):
         else:
             scene_index = self.spinbox_multi_image.value()
             img.set_scene(scene_index)
+
+        # for time series, load all time points
+        self.num_timepoints = img.dims.T
+        time_series = self.num_timepoints > 1
+        t_sel = slice(None) if time_series else 0
+        t_offset = 1 if time_series else 0
         if img.dims.C == 1:
             if 'S' in img.dims.order:
                 if img.dims.S == 1:
-                    self.viewer.add_image(img.data[0,0,0], name=img_channel_names[0])
+                    self.viewer.add_image(img.data[t_sel,0,0], name=img_channel_names[0])
                 else:
                     if self.check_no_rgb.isChecked():
-                        self.viewer.add_image(img.data[0,0,0], channel_axis=2, name=[f'{img_channel_names[0]}_{i}' for i in range(img.dims.S)])
+                        self.viewer.add_image(img.data[t_sel,0,0], channel_axis=2+t_offset, name=[f'{img_channel_names[0]}_{i}' for i in range(img.dims.S)])
                     else:
-                        self.viewer.add_image(img.data[0,0], rgb=True, name='RGB_image')
+                        rgb_data = img.data[:,0,0] if time_series else img.data[0,0]
+                        self.viewer.add_image(rgb_data, rgb=True, name='RGB_image')
             else:
-                self.viewer.add_image(img.data[0,0,0], name=img_channel_names[0])
-        
+                self.viewer.add_image(img.data[t_sel,0,0], name=img_channel_names[0])
+
         elif img.dims.C > 1:
-            self.viewer.add_image(img.data[0,:,0], channel_axis=0, name=img_channel_names)
+            self.viewer.add_image(img.data[t_sel,:,0], channel_axis=t_offset, name=img_channel_names)
 
         if self.output_folder is not None:
             scene_suffix = '' if num_scenes == 1 else f'_scene{self.spinbox_multi_image.value()}'
             mask_path = Path(self.output_folder).joinpath(image_path.stem + scene_suffix + '_mask.tif')
             if mask_path.exists():
-                mask = skimage.io.imread(mask_path)
+                # use tifffile as skimage moves short time axes to the end
+                mask = tifffile.imread(mask_path)
                 self.viewer.add_labels(mask, name='mask')
                 scene=None
                 if self.spinbox_multi_image.isEnabled():
@@ -368,6 +378,8 @@ class SerialWidget(QWidget):
         channel_analysis_names = [x.text() for x in self.qcbox_channel_analysis.selectedItems()]
         reg_props = [k.text() for k in self.check_props.selectedItems()]
         scene = self.spinbox_multi_image.value() if self.spinbox_multi_image.isEnabled() else None
+        # for time series, only the currently displayed time point is analyzed
+        time_point = self.viewer.dims.current_step[0] if self.num_timepoints > 1 else 0
 
         # run cellpose
         segmented, props = run_cellpose(
@@ -386,10 +398,23 @@ class SerialWidget(QWidget):
             properties=reg_props,
             options_file=self.options_file_path,
             force_no_rgb=self.check_no_rgb.isChecked(),
+            time_point=time_point,
         )
 
         self.viewer.layers.events.inserted.disconnect(self._on_change_layers)
-        self.viewer.add_labels(segmented, name='mask')
+        if self.num_timepoints > 1:
+            # insert segmented plane in mask stack
+            stack_shape = (self.num_timepoints, *segmented[0].shape)
+            if ('mask' in self.viewer.layers) and (self.viewer.layers['mask'].data.shape == stack_shape):
+                mask_layer = self.viewer.layers['mask']
+                mask_layer.data[time_point] = segmented[0]
+                mask_layer.refresh()
+            else:
+                mask = np.zeros(stack_shape, dtype=segmented[0].dtype)
+                mask[time_point] = segmented[0]
+                self.viewer.add_labels(mask, name='mask')
+        else:
+            self.viewer.add_labels(segmented, name='mask')
 
         if len(reg_props) > 0:
             self.add_table_props(props)
@@ -450,6 +475,7 @@ class SerialWidget(QWidget):
                 properties=reg_props,
                 options_file=self.options_file_path,
                 force_no_rgb=self.check_no_rgb.isChecked(),
+                time_point=None,
             )
 
         self._on_click_load_summary()
@@ -558,7 +584,9 @@ class SerialWidget(QWidget):
     def add_table_props(self, props):
         """Add table with properties of segmented cells"""
 
-        self.viewer.layers['mask'].properties = props
+        # for time series, labels are not unique across planes and can't be used as layer properties
+        if 'time_point' not in props:
+            self.viewer.layers['mask'].properties = props
         if self.props_table is None:
             self.props_table = Table(name="Results Table")
             self._properties_layout.addWidget(self.props_table.native)
@@ -629,6 +657,8 @@ class SerialWidget(QWidget):
             # If the label column is not present, use the row index
             # plus one to account for zero-based indexing
             label = np.unique(labels_layer.data)[row+1]
+        if "time_point" in self.props_table.column_headers:
+            self.viewer.dims.set_current_step(0, int(self.props_table["time_point"][row]))
         labels_layer.selected_label = label
 
 
@@ -664,11 +694,19 @@ class SerialWidget(QWidget):
             current_props = self.props_table.to_dataframe()
             if 'label' not in current_props:
                 current_props['label'] = np.arange(1, labels_layer.data.max()+1)
-            filtered_labels = current_props[
+            filtered_props = current_props[
                 (current_props[filtering_props] < self.filterprop_max_slider.value) &
                 (current_props[filtering_props] > self.filterprop_min_slider.value)
-            ]['label'].values
-            new_mask = np.isin(labels_layer.data, filtered_labels)*labels_layer.data
+            ]
+            if 'time_point' in filtered_props:
+                # labels are defined plane-wise for time series
+                new_mask = np.zeros_like(labels_layer.data)
+                for t, props_t in filtered_props.groupby('time_point'):
+                    t = int(t)
+                    new_mask[t] =np.isin(labels_layer.data[t], props_t['label'].values)*labels_layer.data[t]
+            else:
+                filtered_labels = filtered_props['label'].values
+                new_mask = np.isin(labels_layer.data, filtered_labels)*labels_layer.data
             if 'filtered_mask' in self.viewer.layers:
                 self.viewer.layers.remove('filtered_mask')
             self.viewer.add_labels(new_mask, name='filtered_mask')

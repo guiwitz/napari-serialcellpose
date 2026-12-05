@@ -271,3 +271,82 @@ def test_analyse_single_image_options_yml(make_napari_viewer):
 
     # check that because of small diameter from yml file, we get only 5 elements
     assert viewer.layers[2].data.max() < 10
+
+def test_analyse_time_series(make_napari_viewer):
+    """Test that time series are displayed as stacks, that single image analysis
+    only processes the current time point and that folder analysis processes the
+    whole stack with plane-wise properties."""
+
+    import tifffile
+    from bioio import BioImage
+
+    viewer = make_napari_viewer()
+    widget = SerialWidget(viewer)
+
+    # create a time series with 3 time points from a two-channel image
+    mypath = Path('src/napari_serialcellpose/_tests/data/single_file_timelapse/')
+    mypath.mkdir(exist_ok=True)
+    tile = BioImage('src/napari_serialcellpose/_tests/data/multifile/tile_0_0.tif').data[0,:,0]
+    time_series = np.stack([tile, tile[:,::-1], tile[:,:,::-1]], axis=0)
+    tifffile.imwrite(mypath.joinpath('timelapse.tif'), time_series, imagej=True, metadata={'axes': 'TCYX'})
+
+    output_dir = Path('src/napari_serialcellpose/_tests/data/analyzed_timelapse')
+    if output_dir.exists():
+        shutil.rmtree(output_dir)
+    output_dir.mkdir(exist_ok=True)
+
+    widget.file_list.update_from_path(mypath)
+    widget.output_folder = output_dir
+    widget.file_list.setCurrentRow(0)
+
+    # check that whole stack is displayed
+    assert len(viewer.layers) == 2
+    assert viewer.layers[0].data.shape == (3, 256, 256)
+
+    widget.qcbox_model_choice.setCurrentIndex(
+        [widget.qcbox_model_choice.itemText(i) for i in range(widget.qcbox_model_choice.count())].index('cyto2'))
+    widget.spinbox_diameter.setValue(70)
+    widget.qcbox_channel_to_segment.setCurrentIndex(2)
+    widget.qcbox_channel_helper.setCurrentIndex(1)
+    widget.check_props.findItems('area', Qt.MatchExactly)[0].setSelected(True)
+    widget.check_props.findItems('intensity_mean', Qt.MatchExactly)[0].setSelected(True)
+    widget.qcbox_channel_analysis.setCurrentRow(1)
+
+    # single image analysis only processes the current time point
+    viewer.dims.set_current_step(0, 1)
+    widget._on_click_run_on_current()
+
+    mask = viewer.layers['mask'].data
+    assert mask.shape == (3, 256, 256)
+    assert mask[1].max() > 0
+    assert mask[0].max() == 0 and mask[2].max() == 0
+    df = widget.props_table.to_dataframe()
+    assert 'time_point' in df.columns
+    assert set(df['time_point']) == {1}
+    saved_mask = tifffile.imread(output_dir.joinpath('timelapse_mask.tif'))
+    assert saved_mask.shape == (3, 256, 256)
+    assert saved_mask[0].max() == 0
+
+    # filtering works plane-wise
+    widget.choose_filtering_prop.addItems(['area'])
+    widget.choose_filtering_prop.setCurrentText('area')
+    assert viewer.layers['filtered_mask'].data.shape == (3, 256, 256)
+
+    # folder analysis processes whole stack
+    widget._on_click_run_on_folder()
+
+    saved_mask = tifffile.imread(output_dir.joinpath('timelapse_mask.tif'))
+    assert saved_mask.shape == (3, 256, 256)
+    assert all(saved_mask[t].max() > 0 for t in range(3))
+
+    df = pd.read_csv(output_dir.joinpath('tables', 'timelapse_props.csv'))
+    assert df.shape[1] == 4
+    assert list(df.columns[:3]) == ['time_point', 'label', 'area']
+    assert set(df['time_point']) == {0, 1, 2}
+    for t in range(3):
+        assert df[df['time_point'] == t]['label'].max() == saved_mask[t].max()
+
+    # reopening the file loads the mask stack and its properties
+    widget.open_file()
+    assert viewer.layers['mask'].data.shape == (3, 256, 256)
+    assert set(widget.props_table.to_dataframe()['time_point']) == {0, 1, 2}
