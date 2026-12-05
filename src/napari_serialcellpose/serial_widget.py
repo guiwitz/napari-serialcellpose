@@ -98,7 +98,7 @@ class SerialWidget(QWidget):
         self.qcbox_model_choice = QComboBox(visible=True)
         if __cp_version__ > 3:
             self.qcbox_model_choice.addItems([
-                'custom', 'cellsam'])
+                'custom', 'cpsam', 'cpsam_v2', 'cpdino', 'cpdino_vitb'])
         else:
             self.qcbox_model_choice.addItems([
                 'custom', 'cyto', 'cyto2', 'nuclei', 'tissuenet'])
