@@ -47,7 +47,7 @@ class FolderList(QListWidget):
 
         self.clear()
         self.folder_path = path
-        files = os.listdir(self.folder_path)  
+        files = sorted(os.listdir(self.folder_path))
         for f in files:
             if f[0] != '.':
                 self.addItem(f)
