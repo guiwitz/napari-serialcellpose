@@ -6,6 +6,14 @@ import pandas as pd
 from pathlib import Path
 import shutil
 from qtpy.QtCore import Qt
+from importlib.metadata import version
+import pytest
+
+# tests using the cyto2 model need cellpose 3, only installable on python < 3.13
+requires_cellpose3 = pytest.mark.skipif(
+    int(version('cellpose').split('.')[0]) != 3,
+    reason='requires cellpose 3'
+)
 
 def test_load_single_image(make_napari_viewer):
     
@@ -19,6 +27,7 @@ def test_load_single_image(make_napari_viewer):
     widget.file_list.setCurrentRow(0)
     assert len(viewer.layers) == 1
 
+@requires_cellpose3
 def test_analyse_single_image_no_save(make_napari_viewer):
     
     viewer = make_napari_viewer()
@@ -46,6 +55,7 @@ def test_analyse_single_image_no_save(make_napari_viewer):
     assert viewer.layers[1].name == 'mask'
     assert viewer.layers[1].data.max() == 33
 
+@requires_cellpose3
 def test_analyse_single_image_save(make_napari_viewer):
     
     viewer = make_napari_viewer()
@@ -85,6 +95,7 @@ def test_analyse_single_image_save(make_napari_viewer):
     assert len(list(output_dir.glob('*mask.tif'))) == 1
     assert len(list(output_dir.joinpath('tables').glob('*_props.csv'))) == 1
 
+@requires_cellpose3
 def test_analyse_single_multiscene_image(make_napari_viewer):
     
     viewer = make_napari_viewer()
@@ -119,6 +130,7 @@ def test_analyse_single_multiscene_image(make_napari_viewer):
 
     assert len(list(output_dir.glob('*scene0_mask.tif'))) == 1
 
+@requires_cellpose3
 def test_analyse_multi_image(make_napari_viewer):
     """Test analysis of multiple images in a folder. No properties are analyzed."""
     viewer = make_napari_viewer()
@@ -145,6 +157,7 @@ def test_analyse_multi_image(make_napari_viewer):
     widget._on_click_run_on_folder()
     assert len(list(output_dir.glob('*mask.tif'))) == 4
 
+@requires_cellpose3
 def test_analyse_multi_image_props(make_napari_viewer):
 
     viewer = make_napari_viewer()
@@ -181,6 +194,7 @@ def test_analyse_multi_image_props(make_napari_viewer):
     # check number of columns in df
     assert df.shape[1] == 2
 
+@requires_cellpose3
 def test_analyse_multichannels(make_napari_viewer):
     """Test that multiple channels can be used for intensity measurements"""
     viewer = make_napari_viewer()
@@ -217,6 +231,7 @@ def test_analyse_multichannels(make_napari_viewer):
     # check number of columns in df
     assert df.shape[1] == 3
 
+@requires_cellpose3
 def test_mask_loading(make_napari_viewer):
 
     viewer = make_napari_viewer()
@@ -245,6 +260,7 @@ def test_mask_loading(make_napari_viewer):
     widget.file_list.setCurrentRow(0)
     assert len(viewer.layers) == 3
 
+@requires_cellpose3
 def test_analyse_single_image_options_yml(make_napari_viewer):
     
     viewer = make_napari_viewer()
@@ -272,23 +288,46 @@ def test_analyse_single_image_options_yml(make_napari_viewer):
     # check that because of small diameter from yml file, we get only 5 elements
     assert viewer.layers[2].data.max() < 10
 
-def test_analyse_time_series(make_napari_viewer):
-    """Test that time series are displayed as stacks, that single image analysis
-    only processes the current time point and that folder analysis processes the
-    whole stack with plane-wise properties."""
+def make_time_series():
+    """Create a time series with 3 time points from a two-channel image"""
 
     import tifffile
     from bioio import BioImage
 
-    viewer = make_napari_viewer()
-    widget = SerialWidget(viewer)
-
-    # create a time series with 3 time points from a two-channel image
     mypath = Path('src/napari_serialcellpose/_tests/data/single_file_timelapse/')
     mypath.mkdir(exist_ok=True)
     tile = BioImage('src/napari_serialcellpose/_tests/data/multifile/tile_0_0.tif').data[0,:,0]
     time_series = np.stack([tile, tile[:,::-1], tile[:,:,::-1]], axis=0)
     tifffile.imwrite(mypath.joinpath('timelapse.tif'), time_series, imagej=True, metadata={'axes': 'TCYX'})
+
+    return mypath
+
+def test_load_time_series(make_napari_viewer):
+    """Test that time series are displayed as stacks"""
+
+    viewer = make_napari_viewer()
+    widget = SerialWidget(viewer)
+
+    mypath = make_time_series()
+
+    widget.file_list.update_from_path(mypath)
+    widget.file_list.setCurrentRow(0)
+
+    # check that whole stack is displayed
+    assert len(viewer.layers) == 2
+    assert viewer.layers[0].data.shape == (3, 256, 256)
+
+@requires_cellpose3
+def test_analyse_time_series(make_napari_viewer):
+    """Test that single image analysis only processes the current time point
+    and that folder analysis processes the whole stack with plane-wise properties."""
+
+    import tifffile
+
+    viewer = make_napari_viewer()
+    widget = SerialWidget(viewer)
+
+    mypath = make_time_series()
 
     output_dir = Path('src/napari_serialcellpose/_tests/data/analyzed_timelapse')
     if output_dir.exists():
@@ -298,10 +337,6 @@ def test_analyse_time_series(make_napari_viewer):
     widget.file_list.update_from_path(mypath)
     widget.output_folder = output_dir
     widget.file_list.setCurrentRow(0)
-
-    # check that whole stack is displayed
-    assert len(viewer.layers) == 2
-    assert viewer.layers[0].data.shape == (3, 256, 256)
 
     widget.qcbox_model_choice.setCurrentIndex(
         [widget.qcbox_model_choice.itemText(i) for i in range(widget.qcbox_model_choice.count())].index('cyto2'))
