@@ -303,6 +303,23 @@ def test_run_on_folder_mixed_dimensions(make_napari_viewer, tmp_path, monkeypatc
     assert 'time_point' not in single_props
 
 
+def test_channel_selection_kept_when_adding_labels(make_napari_viewer, tmp_path, monkeypatch):
+    """Adding labels layers (e.g. filtered mask) doesn't reset channel choices"""
+
+    viewer, widget = make_widget(make_napari_viewer, tmp_path, monkeypatch)
+
+    image_path = write_image(tmp_path / 'data' / 'img.tif', n_c=2)
+    widget.file_list.update_from_path(image_path.parent)
+    widget.file_list.setCurrentRow(0)
+    widget.qcbox_channel_to_segment.setCurrentIndex(2)
+    widget.qcbox_channel_helper.setCurrentIndex(1)
+    widget.qcbox_channel_analysis.setCurrentRow(1)
+
+    viewer.add_labels(np.zeros((64, 64), dtype=np.uint8), name='other_labels')
+
+    assert widget.get_channels_to_use() == (2, 1, [1])
+
+
 def test_click_table_time_series(make_napari_viewer, tmp_path, monkeypatch):
     """Clicking a row of the table moves to its time point and selects its label"""
 

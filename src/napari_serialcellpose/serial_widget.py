@@ -528,8 +528,13 @@ class SerialWidget(QWidget):
         
         return cellpose_model, diameter
 
-    def _on_change_layers(self):
-        """Update layers lists in comboxes when layer is added or removed"""
+    def _on_change_layers(self, event=None):
+        """Update layers lists in comboxes when an image layer is added"""
+
+        # other layers (e.g. masks) don't change channels, and rebuilding the
+        # lists would lose the selected channels
+        if (event is not None) and not isinstance(event.value, Image):
+            return
 
         self.qcbox_channel_to_segment.clear()
         self.qcbox_channel_to_segment.addItems(['None']+[x.name for x in self.viewer.layers if isinstance(x, Image)])
