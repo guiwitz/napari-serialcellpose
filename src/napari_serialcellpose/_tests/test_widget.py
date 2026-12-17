@@ -377,6 +377,8 @@ def test_analyse_time_series(make_napari_viewer):
     df = pd.read_csv(output_dir.joinpath('tables', 'timelapse_props.csv'))
     assert df.shape[1] == 4
     assert list(df.columns[:3]) == ['time_point', 'label', 'area']
+    # intensity is measured in the selected channel
+    assert (df[df.columns[3]] > 0).all()
     assert set(df['time_point']) == {0, 1, 2}
     for t in range(3):
         assert df[df['time_point'] == t]['label'].max() == saved_mask[t].max()
