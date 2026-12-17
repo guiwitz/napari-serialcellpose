@@ -309,8 +309,7 @@ class SerialWidget(QWidget):
                     if self.check_no_rgb.isChecked():
                         self.viewer.add_image(img.data[t_sel,0,0], channel_axis=2+t_offset, name=[f'{img_channel_names[0]}_{i}' for i in range(img.dims.S)])
                     else:
-                        rgb_data = img.data[:,0,0] if time_series else img.data[0,0]
-                        self.viewer.add_image(rgb_data, rgb=True, name='RGB_image')
+                        self.viewer.add_image(img.data[t_sel,0,0], rgb=True, name='RGB_image')
             else:
                 self.viewer.add_image(img.data[t_sel,0,0], name=img_channel_names[0])
 
