@@ -645,7 +645,8 @@ class SerialWidget(QWidget):
 
             self.filterprop_max_slider.min = min_val
             self.filterprop_max_slider.max = max_val
-            self.filterprop_max_slider.value = 0.99 * max_val
+            # stay within range, also if all values are identical
+            self.filterprop_max_slider.value = min_val + 0.99 * (max_val - min_val)
 
             self.update_filterprop()
         

@@ -415,7 +415,7 @@ def load_allprops(output_path):
     output_path = Path(output_path).joinpath('tables')
     if not output_path.exists():
         return None
-    table_names = list(output_path.glob('*_props.csv'))
+    table_names = sorted(output_path.glob('*_props.csv'))
     
     all_props = []
     for p in table_names:

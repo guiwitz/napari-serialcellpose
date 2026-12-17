@@ -302,6 +302,10 @@ def test_run_on_folder_mixed_dimensions(make_napari_viewer, tmp_path, monkeypatc
     single_props = pd.read_csv(widget.output_folder / 'tables' / 'b_single_props.csv')
     assert 'time_point' not in single_props
 
+    # filtering on a property with identical values (all squares have the same area)
+    widget.choose_filtering_prop.setCurrentText('area')
+    assert widget.filterprop_min_slider.value <= widget.filterprop_max_slider.value
+
 
 def test_channel_selection_kept_when_adding_labels(make_napari_viewer, tmp_path, monkeypatch):
     """Adding labels layers (e.g. filtered mask) doesn't reset channel choices"""
